@@ -16,16 +16,10 @@ from langchain_text_splitters import RecursiveCharacterTextSplitter
 APP_TITLE = "Subrata Pati — Personal Profile Assistant"
 PROFILE_PDF = Path(__file__).parent / "Subrata_Pati_Personal_Profile.pdf"
 EMBEDDING_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
-DEFAULT_OPENROUTER_MODEL = "meta-llama/llama-3.3-70b-instruct:free"
-FREE_MODEL_OPTIONS = [
-    "meta-llama/llama-3.3-70b-instruct:free",
-    "google/gemini-2.0-flash-exp:free",
-    "deepseek/deepseek-chat-v3-0324:free",
-    "qwen/qwen-2.5-72b-instruct:free",
-]
+OPENROUTER_MODEL = "liquid/lfm-3-1.7b:free"
 OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
+TEMPERATURE = 0.2
 TOP_K = 4
-SNIPPET_CHARS = 300
 DEFAULT_CHUNK_SIZE = 1000
 DEFAULT_CHUNK_OVERLAP = 200
 REFUSAL = "I can only answer questions about Subrata Pati based on his profile."
@@ -71,16 +65,16 @@ def split_profile(chunk_size, chunk_overlap):
     return splitter.split_documents(documents)
 
 
-def build_index(chunk_size, chunk_overlap):
+def build_index():
     if not PROFILE_PDF.exists():
         st.error(f"Profile file not found: `{PROFILE_PDF}`")
         return
-    with st.spinner("Loading and chunking the profile…"):
-        chunks = split_profile(chunk_size, chunk_overlap)
+    with st.spinner("Loading and chunking the profile..."):
+        chunks = split_profile(DEFAULT_CHUNK_SIZE, DEFAULT_CHUNK_OVERLAP)
     if not chunks:
         st.warning("No readable text found in the profile PDF — nothing to index.")
         return
-    with st.spinner(f"Embedding {len(chunks)} chunks with `{EMBEDDING_MODEL}` (first run downloads the model)…"):
+    with st.spinner(f"Embedding {len(chunks)} chunks (first run downloads the embedding model)..."):
         try:
             vectorstore = FAISS.from_documents(chunks, get_embeddings())
         except Exception as exc:
@@ -91,24 +85,24 @@ def build_index(chunk_size, chunk_overlap):
     st.toast("Profile index ready!", icon="✅")
 
 
-def get_chat_model(openrouter_key, openrouter_model_name, temperature):
+def get_chat_model(openrouter_key):
     if not openrouter_key:
         st.error(
-            "Missing OpenRouter API key. Add `OPENROUTER_API_KEY` to st.secrets/env "
-            "or paste it in the sidebar."
+            "Missing OpenRouter API key. Add `OPENROUTER_API_KEY` to "
+            "`.streamlit/secrets.toml` (local) or the app's Secrets on Streamlit Cloud."
         )
         return None
     return ChatOpenAI(
-        model=openrouter_model_name or DEFAULT_OPENROUTER_MODEL,
+        model=OPENROUTER_MODEL,
         api_key=openrouter_key,
         base_url=OPENROUTER_BASE_URL,
-        temperature=temperature,
+        temperature=TEMPERATURE,
     )
 
 
 def format_docs(docs):
     return "\n\n".join(
-        f"[Chunk {i}] Source: {doc.metadata.get('source', 'unknown')}\n{doc.page_content}"
+        f"[Chunk {i}]\n{doc.page_content}"
         for i, doc in enumerate(docs, start=1)
     )
 
@@ -128,13 +122,6 @@ def build_rag_chain(llm, vectorstore):
     )
 
 
-def render_sources(sources):
-    with st.expander("Retrieved sources"):
-        for i, source in enumerate(sources, start=1):
-            st.markdown(f"**{i}. 📄 {source['name']}**")
-            st.markdown(f"> {source['snippet']}")
-
-
 def main():
     st.set_page_config(page_title=APP_TITLE, page_icon="🙋", layout="centered")
     init_state()
@@ -142,61 +129,23 @@ def main():
     st.title(f"🙋 {APP_TITLE}")
     st.caption("Ask anything about Subrata Pati. Answers come strictly from his profile PDF — nothing else.")
 
-    with st.sidebar:
-        st.header("⚙️ OpenRouter")
-        openrouter_key = get_secret("OPENROUTER_API_KEY")
-        if openrouter_key:
-            st.caption("✅ OpenRouter key loaded from st.secrets / environment.")
-        else:
-            openrouter_key = st.text_input("OpenRouter API key", type="password")
-
-        model_choice = st.selectbox(
-            "Model (free)",
-            FREE_MODEL_OPTIONS + ["Other…"],
-            index=0,
-        )
-        openrouter_model_name = (
-            st.text_input("Model ID", DEFAULT_OPENROUTER_MODEL)
-            if model_choice == "Other…"
-            else model_choice
-        )
-        temperature = st.slider("Temperature", 0.0, 1.0, 0.2, 0.1)
-        st.caption("Free models are rate-limited; pick another `:free` model from openrouter.ai/models if one fails.")
-
-        st.divider()
-        st.header("📄 Profile Index")
-        chunk_size = st.slider("Chunk size", 200, 4000, DEFAULT_CHUNK_SIZE, 100)
-        chunk_overlap = st.slider("Chunk overlap", 0, max(chunk_size - 100, 0), min(DEFAULT_CHUNK_OVERLAP, max(chunk_size - 100, 0)), 50)
-        if st.button("🔨 Rebuild Index", use_container_width=True):
-            build_index(chunk_size, chunk_overlap)
-
-        if st.session_state.vectorstore is not None:
-            meta = st.session_state.index_meta or {}
-            st.success(f"Index ready — {PROFILE_PDF.name}, {meta.get('chunks', 0)} chunks.")
-        else:
-            st.info("Index is built automatically on first use.")
-
     # Auto-build the index from the bundled profile PDF on first use.
     if st.session_state.vectorstore is None:
-        build_index(chunk_size, chunk_overlap)
-
-    st.divider()
+        build_index()
 
     ready = st.session_state.vectorstore is not None
     if not ready:
-        st.info("⬅️ Add your OpenRouter API key in the sidebar to enable chat.")
+        st.info("The profile index could not be built. Check the error message above and reload the page.")
 
     for message in st.session_state.messages:
         with st.chat_message(message["role"]):
             st.markdown(message["content"])
-            if message.get("sources"):
-                render_sources(message["sources"])
 
-    question = st.chat_input("Ask about Subrata Pati…", disabled=not ready)
+    question = st.chat_input("Ask about Subrata Pati...", disabled=not ready)
     if not question:
         return
 
-    llm = get_chat_model(openrouter_key, openrouter_model_name, temperature)
+    llm = get_chat_model(get_secret("OPENROUTER_API_KEY"))
     if llm is None:
         return
 
@@ -206,22 +155,13 @@ def main():
 
     with st.chat_message("assistant"):
         try:
-            with st.spinner("Retrieving profile context and thinking…"):
+            with st.spinner("Retrieving profile context and thinking..."):
                 result = build_rag_chain(llm, st.session_state.vectorstore).invoke({"question": question})
             answer = (result.get("answer") or "").strip() or "The model returned an empty response."
-            sources = [
-                {
-                    "name": doc.metadata.get("source", "unknown"),
-                    "snippet": " ".join(doc.page_content.split())[:SNIPPET_CHARS],
-                }
-                for doc in result.get("docs", [])
-            ]
             st.markdown(answer)
-            if sources:
-                render_sources(sources)
-            st.session_state.messages.append({"role": "assistant", "content": answer, "sources": sources})
+            st.session_state.messages.append({"role": "assistant", "content": answer})
         except Exception as exc:
-            st.error(f"Request failed: {exc}\n\nCheck your OpenRouter API key, model name, and quota, then try again.")
+            st.error(f"Request failed: {exc}\n\nCheck your OpenRouter API key and quota, then try again.")
 
 
 if __name__ == "__main__":
